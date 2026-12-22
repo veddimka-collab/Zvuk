@@ -158,8 +158,10 @@ function midiToFreq(note) {
   return 440 * Math.pow(2, (note - 69) / 12);
 }
 
-function noteOn(note, vel = 0.8) {
+document.addEventListener('touchstart', () => initAudio(), { passive: true });
+async function noteOn(note, vel = 0.8) {
   initAudio();
+  if (ctx.state === 'suspended') await ctx.resume();
   initSynthBus();
   if (activeVoices.has(note)) return;
 
@@ -405,8 +407,109 @@ async function toggleRecord() {
 document.getElementById('btn-play').onclick = () => state.isPlaying ? stopAllPlayback() : startPlayback(0);
 document.getElementById('btn-stop').onclick = () => { if (state.isRecording) toggleRecord(); else stopAllPlayback(); };
 document.getElementById('btn-rec').onclick = toggleRecord;
+// === 6. CLIP EDITOR (DRAG, SPLIT, TRIM, DELETE) ===
+const PX_PER_SEC = 45;
+
+function renderClips() {
+  document.querySelectorAll('.track-lane').forEach(lane => {
+    lane.innerHTML = '';
+    const track = state.tracks.find(t => t.id == lane.dataset.trackId);
+    if (!track) return;
+
+    track.clips.forEach(clip => {
+      const el = document.createElement('div');
+      el.style.cssText = `position:absolute; top:3px; height:36px; left:${clip.startSec * PX_PER_SEC}px; width:${Math.max(24, clip.duration * PX_PER_SEC)}px; background:#4f8ef7; border-radius:5px; padding:2px 6px; font-size:11px; display:flex; align-items:center; justify-content:space-between; color:#fff; box-shadow:0 2px 4px rgba(0,0,0,0.4); touch-action:none;`;
+      el.innerHTML = `
+        <span>${clip.duration.toFixed(1)}s</span>
+        <div style="display:flex; gap:3px;">
+          <button class="split-btn" style="padding:1px 4px; font-size:10px; background:#1c1c24;">✂️</button>
+          <button class="trim-btn" style="padding:1px 4px; font-size:10px; background:#1c1c24;">-0.5</button>
+          <button class="rm-btn" style="padding:1px 4px; font-size:10px; background:#ff4757;">✕</button>
+        </div>
+      `;
+
+      let startX = 0, origStart = 0;
+      el.onpointerdown = e => {
+        if (e.target.tagName === 'BUTTON') return;
+        e.stopPropagation();
+        startX = e.clientX; origStart = clip.startSec;
+        el.setPointerCapture(e.pointerId);
+      };
+      el.onpointermove = e => {
+        if (!el.hasPointerCapture(e.pointerId)) return;
+        clip.startSec = Math.max(0, origStart + (e.clientX - startX) / PX_PER_SEC);
+        el.style.left = `${clip.startSec * PX_PER_SEC}px`;
+      };
+
+      el.querySelector('.split-btn').onclick = e => {
+        e.stopPropagation();
+        if (clip.duration < 0.6) return;
+        const half = clip.duration / 2;
+        track.clips.push({ id: Date.now(), startSec: clip.startSec + half, offsetSec: clip.offsetSec + half, duration: half, buffer: clip.buffer });
+        clip.duration = half; renderClips();
+      };
+      el.querySelector('.trim-btn').onclick = e => {
+        e.stopPropagation();
+        if (clip.duration > 0.6) { clip.duration -= 0.5; renderClips(); }
+      };
+      el.querySelector('.rm-btn').onclick = e => {
+        e.stopPropagation();
+        track.clips = track.clips.filter(c => c.id !== clip.id); renderClips();
+      };
+      lane.appendChild(el);
+    });
+  });
+}
+// === 7. WAV EXPORT & OFFLINE SERVICE WORKER ===
+document.getElementById('btn-export').onclick = async () => {
+  if (!state.tracks.some(t => t.clips.length)) return alert('Нет записанных клипов');
+  initAudio();
+  const maxSec = Math.max(1, ...state.tracks.flatMap(t => t.clips.map(c => c.startSec + c.duration)));
+  const offCtx = new OfflineAudioContext(1, Math.ceil(maxSec * ctx.sampleRate), ctx.sampleRate);
+  const anySolo = state.tracks.some(t => t.solo);
+
+  state.tracks.forEach(t => {
+    if (t.muted || (anySolo && !t.solo)) return;
+    t.clips.forEach(c => {
+      const src = offCtx.createBufferSource();
+      src.buffer = c.buffer;
+      const g = offCtx.createGain();
+      g.gain.value = t.volume;
+      src.connect(g); g.connect(offCtx.destination);
+      src.start(c.startSec, c.offsetSec, c.duration);
+    });
+  });
+
+  const rendered = await offCtx.startRendering();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(bufferToWav(rendered));
+  a.download = 'pocket-studio-mix.wav';
+  a.click();
+};
+
+function bufferToWav(abuffer) {
+  const numOfChan = abuffer.numberOfChannels, len = abuffer.length * numOfChan * 2 + 44;
+  const buf = new ArrayBuffer(len), view = new DataView(buf), ch = abuffer.getChannelData(0);
+  let pos = 0;
+  const u32 = d => { view.setUint32(pos, d, true); pos += 4; };
+  const u16 = d => { view.setUint16(pos, d, true); pos += 2; };
+  u32(0x46464952); u32(len - 8); u32(0x45564157); u32(0x20746d66);
+  u32(16); u16(1); u16(numOfChan); u32(abuffer.sampleRate);
+  u32(abuffer.sampleRate * 2 * numOfChan); u16(numOfChan * 2); u16(16);
+  u32(0x61746164); u32(len - pos - 4);
+  for (let i = 0; i < abuffer.length; i++) {
+    const s = Math.max(-1, Math.min(1, ch[i]));
+    view.setInt16(pos, s < 0 ? s * 0x8000 : s * 0x7FFF, true); pos += 2;
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
 </script>
 </body>
 </html>
+
 
 
