@@ -217,24 +217,38 @@ function noteOff(note) {
 }
 
 // === 3. TOUCH KEYBOARD, MIDI & BASIC CONTROLS ===
-const notesList = [
-  { n: 60, name: 'C4' }, { n: 62, name: 'D4' }, { n: 64, name: 'E4' },
-  { n: 65, name: 'F4' }, { n: 67, name: 'G4' }, { n: 69, name: 'A4' },
-  { n: 71, name: 'B4' }, { n: 72, name: 'C5' }
+const whiteNotes = [
+  { n: 48, name: 'C3' }, { n: 50, name: 'D3' }, { n: 52, name: 'E3' }, { n: 53, name: 'F3' },
+  { n: 55, name: 'G3' }, { n: 57, name: 'A3' }, { n: 59, name: 'B3' },
+  { n: 60, name: 'C4' }, { n: 62, name: 'D4' }, { n: 64, name: 'E4' }, { n: 65, name: 'F4' },
+  { n: 67, name: 'G4' }, { n: 69, name: 'A4' }, { n: 71, name: 'B4' }, { n: 72, name: 'C5' }
+];
+const blackNotes = [
+  { n: 49, pos: 0.7 }, { n: 51, pos: 1.7 }, { n: 54, pos: 3.7 }, { n: 56, pos: 4.7 }, { n: 58, pos: 5.7 },
+  { n: 61, pos: 7.7 }, { n: 63, pos: 8.7 }, { n: 66, pos: 10.7 }, { n: 68, pos: 11.7 }, { n: 70, pos: 12.7 }
 ];
 
 const kb = document.getElementById('keyboard');
-notesList.forEach(item => {
-  const key = document.createElement('div');
-  key.className = 'key';
-  key.dataset.note = item.n;
-  key.textContent = item.name;
-  key.addEventListener('pointerdown', e => { e.preventDefault(); noteOn(item.n); });
-  key.addEventListener('pointerup', () => noteOff(item.n));
-  key.addEventListener('pointerleave', () => noteOff(item.n));
-  key.addEventListener('pointercancel', () => noteOff(item.n));
-  kb.appendChild(key);
+const bindKey = (el, n) => {
+  el.dataset.note = n;
+  el.addEventListener('pointerdown', e => { e.preventDefault(); noteOn(n); });
+  el.addEventListener('pointerup', () => noteOff(n));
+  el.addEventListener('pointerleave', () => noteOff(n));
+  el.addEventListener('pointercancel', () => noteOff(n));
+  kb.appendChild(el);
+};
+whiteNotes.forEach(item => {
+  const k = document.createElement('div');
+  k.className = 'key'; k.textContent = item.name;
+  bindKey(k, item.n);
 });
+blackNotes.forEach(item => {
+  const k = document.createElement('div');
+  k.className = 'key black';
+  k.style.left = `${(item.pos / whiteNotes.length) * 100}%`;
+  bindKey(k, item.n);
+});
+
 
 function highlightKey(note, isOn) {
   const el = kb.querySelector(`[data-note="${note}"]`);
@@ -263,6 +277,11 @@ document.getElementById('btn-metro').onclick = e => {
   e.target.classList.toggle('active', state.metroOn);
 };
 renderBeatDots();
+document.getElementById('metro-vol').oninput = e => state.metroVol = +e.target.value;
+document.getElementById('pad-cutoff').oninput = e => { padParams.cutoff = +e.target.value; if (padFilter) padFilter.frequency.value = padParams.cutoff; };
+document.getElementById('pad-att').oninput = e => padParams.attack = +e.target.value;
+document.getElementById('pad-rel').oninput = e => padParams.release = +e.target.value;
+
 // === 4. MULTI-TRACK ENGINE ===
 let trackCounter = 1;
 const timelineWrap = document.getElementById('timeline-wrap');
@@ -323,14 +342,49 @@ document.getElementById('btn-add-audio').onclick = () => addTrack('audio');
 document.getElementById('btn-add-pad').onclick = () => addTrack('pad');
 addTrack('pad');
 addTrack('audio');
-// === 5. TRANSPORT, COUNT-IN & PCM RECORDER ===
-let playStartTime = 0, playOffset = 0, activeSources = [], micStream = null, recNode = null, recChunks = [];
-let synthRecDest = null; // перехват звука Pad при записи
+// === 5. TRANSPORT, PLAYHEAD, COUNT-IN & PCM RECORDER ===
+let playStartTime = 0, playOffset = 0, activeSources = [], micStream = null, recNode = null, recChunks = [], rafId = null;
+
+function updatePlayheadUI(sec) {
+  document.querySelectorAll('.track-lane').forEach(lane => {
+    let ph = lane.querySelector('.playhead');
+    if (!ph) {
+      ph = document.createElement('div');
+      ph.className = 'playhead';
+      ph.style.cssText = 'position:absolute; top:0; bottom:0; width:2px; background:#ffa502; z-index:10; pointer-events:none;';
+      lane.appendChild(ph);
+    }
+    ph.style.left = `${sec * PX_PER_SEC}px`;
+  });
+}
+
+function animatePlayhead() {
+  if (!state.isPlaying && !state.isRecording) return;
+  const elapsed = playOffset + Math.max(0, ctx.currentTime - playStartTime);
+  updatePlayheadUI(elapsed);
+
+  if (state.isRecording) {
+    const lane = document.querySelector(`.track-lane[data-track-id="${state.selectedTrackId}"]`);
+    if (lane) {
+      let live = lane.querySelector('.live-rec-clip');
+      if (!live) {
+        live = document.createElement('div');
+        live.className = 'live-rec-clip';
+        live.style.cssText = 'position:absolute; top:3px; height:36px; left:0px; background:#ff4757; border-radius:5px; padding:4px 6px; font-size:11px; color:#fff; opacity:0.9;';
+        lane.appendChild(live);
+      }
+      live.style.width = `${Math.max(10, elapsed * PX_PER_SEC)}px`;
+      live.textContent = `⏺ ${elapsed.toFixed(1)}s`;
+    }
+  }
+  rafId = requestAnimationFrame(animatePlayhead);
+}
 
 function stopAllPlayback() {
   activeSources.forEach(s => { try { s.stop(); } catch (e) {} });
   activeSources = [];
   clearInterval(state.timerID);
+  cancelAnimationFrame(rafId);
   state.isPlaying = false;
   document.getElementById('btn-play').classList.remove('active');
 }
@@ -354,8 +408,7 @@ function startPlayback(fromSec = 0) {
       src.buffer = c.buffer;
       const g = ctx.createGain();
       g.gain.value = t.volume;
-      src.connect(g);
-      g.connect(masterGain);
+      src.connect(g); g.connect(masterGain);
       const when = playStartTime + Math.max(0, c.startSec - fromSec);
       const offset = c.offsetSec + Math.max(0, fromSec - c.startSec);
       const dur = c.duration - Math.max(0, fromSec - c.startSec);
@@ -363,6 +416,7 @@ function startPlayback(fromSec = 0) {
     });
   });
   state.timerID = setInterval(scheduler, 25);
+  animatePlayhead();
 }
 
 async function toggleRecord() {
@@ -394,13 +448,16 @@ async function toggleRecord() {
   let sourceNode;
   if (track.type === 'audio') {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-    sourceNode = ctx.createMediaStreamSource(micStream);
+    const rawMic = ctx.createMediaStreamSource(micStream);
+    const micPreamp = ctx.createGain();
+    micPreamp.gain.value = 2.8;
+    rawMic.connect(micPreamp);
+    sourceNode = micPreamp;
   } else {
     initSynthBus();
     sourceNode = synthBus;
   }
 
-  // Отсчёт 1 такта перед стартом записи
   const barSec = (60 / state.bpm) * state.beatsPerBar;
   state.currentBeat = 0;
   state.nextNoteTime = ctx.currentTime + 0.05;
@@ -414,15 +471,19 @@ async function toggleRecord() {
     recNode.onaudioprocess = e => {
       if (state.isRecording) recChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
     };
+    const silentOut = ctx.createGain();
+    silentOut.gain.value = 0;
     sourceNode.connect(recNode);
-    recNode.connect(ctx.destination);
+    recNode.connect(silentOut);
+    silentOut.connect(ctx.destination);
     startPlayback(0);
   }, barSec * 1000);
 }
 
 document.getElementById('btn-play').onclick = () => state.isPlaying ? stopAllPlayback() : startPlayback(0);
-document.getElementById('btn-stop').onclick = () => { if (state.isRecording) toggleRecord(); else stopAllPlayback(); };
+document.getElementById('btn-stop').onclick = () => { if (state.isRecording) toggleRecord(); else { stopAllPlayback(); updatePlayheadUI(0); } };
 document.getElementById('btn-rec').onclick = toggleRecord;
+
 // === 6. CLIP EDITOR (DRAG, SPLIT, TRIM, DELETE) ===
 const PX_PER_SEC = 45;
 
@@ -477,13 +538,12 @@ function renderClips() {
   });
 }
 // === 7. WAV EXPORT & OFFLINE SERVICE WORKER ===
-document.getElementById('btn-export').onclick = async () => {
-  if (!state.tracks.some(t => t.clips.length)) return alert('Нет записанных клипов');
+async function renderMixBuffer() {
+  if (!state.tracks.some(t => t.clips.length)) { alert('Нет записанных клипов'); return null; }
   initAudio();
   const maxSec = Math.max(1, ...state.tracks.flatMap(t => t.clips.map(c => c.startSec + c.duration)));
   const offCtx = new OfflineAudioContext(1, Math.ceil(maxSec * ctx.sampleRate), ctx.sampleRate);
   const anySolo = state.tracks.some(t => t.solo);
-
   state.tracks.forEach(t => {
     if (t.muted || (anySolo && !t.solo)) return;
     t.clips.forEach(c => {
@@ -495,13 +555,43 @@ document.getElementById('btn-export').onclick = async () => {
       src.start(c.startSec, c.offsetSec, c.duration);
     });
   });
+  return await offCtx.startRendering();
+}
 
-  const rendered = await offCtx.startRendering();
+function downloadBlob(blob, filename) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(bufferToWav(rendered));
-  a.download = 'pocket-studio-mix.wav';
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
   a.click();
+}
+
+document.getElementById('btn-export').onclick = async () => {
+  const rendered = await renderMixBuffer();
+  if (rendered) downloadBlob(bufferToWav(rendered), 'zvuk-mix.wav');
 };
+
+document.getElementById('btn-export-mp3').onclick = async () => {
+  const rendered = await renderMixBuffer();
+  if (!rendered) return;
+  if (window.lamejs) {
+    const ch = rendered.getChannelData(0);
+    const samples = new Int16Array(ch.length);
+    for (let i = 0; i < ch.length; i++) samples[i] = Math.max(-32768, Math.min(32767, ch[i] * 32767));
+    const mp3enc = new lamejs.Mp3Encoder(1, rendered.sampleRate, 128);
+    const mp3Data = [];
+    for (let i = 0; i < samples.length; i += 1152) {
+      const buf = mp3enc.encodeBuffer(samples.subarray(i, i + 1152));
+      if (buf.length > 0) mp3Data.push(buf);
+    }
+    const end = mp3enc.flush();
+    if (end.length > 0) mp3Data.push(end);
+    downloadBlob(new Blob(mp3Data, { type: 'audio/mp3' }), 'zvuk-mix.mp3');
+  } else {
+    alert('MP3-кодек не закэширован — сохраняю в WAV');
+    downloadBlob(bufferToWav(rendered), 'zvuk-mix.wav');
+  }
+};
+
 
 function bufferToWav(abuffer) {
   const numOfChan = abuffer.numberOfChannels, len = abuffer.length * numOfChan * 2 + 44;
