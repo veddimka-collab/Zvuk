@@ -1,5 +1,6 @@
-const CACHE_NAME = 'zvuk-daw-v1';
-const ASSETS = ['./', './index.html', './sw.js'];
+const CACHE_NAME = 'zvuk-daw-v2';
+const ASSETS = ['./', './index.html', './sw.js', 'https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js'];
+
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE_NAME).then(c => c.addAll(ASSETS)));
