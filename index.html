@@ -127,3 +127,125 @@ function scheduler() {
     state.currentBeat++;
   }
 }
+// === 2. WARM PAD SYNTHESIZER ===
+const activeVoices = new Map();
+let synthBus = null;
+
+function initSynthBus() {
+  if (synthBus) return;
+  synthBus = ctx.createGain();
+  synthBus.gain.value = 0.55;
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 1100;
+  filter.Q.value = 1.2;
+
+  const delay = ctx.createDelay();
+  delay.delayTime.value = 0.28;
+  const fb = ctx.createGain();
+  fb.gain.value = 0.35;
+  delay.connect(fb);
+  fb.connect(delay);
+
+  synthBus.connect(filter);
+  filter.connect(masterGain);
+  filter.connect(delay);
+  delay.connect(masterGain);
+}
+
+function midiToFreq(note) {
+  return 440 * Math.pow(2, (note - 69) / 12);
+}
+
+function noteOn(note, vel = 0.8) {
+  initAudio();
+  initSynthBus();
+  if (activeVoices.has(note)) return;
+
+  const now = ctx.currentTime;
+  const freq = midiToFreq(note);
+  const voiceGain = ctx.createGain();
+  voiceGain.gain.setValueAtTime(0.001, now);
+  voiceGain.gain.exponentialRampToValueAtTime(0.22 * vel, now + 0.35);
+
+  const osc1 = ctx.createOscillator();
+  const osc2 = ctx.createOscillator();
+  osc1.type = 'sawtooth';
+  osc2.type = 'triangle';
+  osc1.frequency.value = freq;
+  osc2.frequency.value = freq * 1.004; // лёгкий хорус-детюн
+
+  osc1.connect(voiceGain);
+  osc2.connect(voiceGain);
+  voiceGain.connect(synthBus);
+
+  osc1.start(now);
+  osc2.start(now);
+  activeVoices.set(note, { osc1, osc2, voiceGain });
+  highlightKey(note, true);
+}
+
+function noteOff(note) {
+  const voice = activeVoices.get(note);
+  if (!voice) return;
+  const now = ctx.currentTime;
+  voice.voiceGain.gain.cancelScheduledValues(now);
+  voice.voiceGain.gain.setValueAtTime(voice.voiceGain.gain.value, now);
+  voice.voiceGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+  voice.osc1.stop(now + 0.7);
+  voice.osc2.stop(now + 0.7);
+  activeVoices.delete(note);
+  highlightKey(note, false);
+}
+// === 3. TOUCH KEYBOARD, MIDI & BASIC CONTROLS ===
+const notesList = [
+  { n: 60, name: 'C4' }, { n: 62, name: 'D4' }, { n: 64, name: 'E4' },
+  { n: 65, name: 'F4' }, { n: 67, name: 'G4' }, { n: 69, name: 'A4' },
+  { n: 71, name: 'B4' }, { n: 72, name: 'C5' }
+];
+
+const kb = document.getElementById('keyboard');
+notesList.forEach(item => {
+  const key = document.createElement('div');
+  key.className = 'key';
+  key.dataset.note = item.n;
+  key.textContent = item.name;
+  key.addEventListener('pointerdown', e => { e.preventDefault(); noteOn(item.n); });
+  key.addEventListener('pointerup', () => noteOff(item.n));
+  key.addEventListener('pointerleave', () => noteOff(item.n));
+  key.addEventListener('pointercancel', () => noteOff(item.n));
+  kb.appendChild(key);
+});
+
+function highlightKey(note, isOn) {
+  const el = kb.querySelector(`[data-note="${note}"]`);
+  if (el) el.classList.toggle('active', isOn);
+}
+
+if (navigator.requestMIDIAccess) {
+  navigator.requestMIDIAccess().then(midi => {
+    document.getElementById('midi-status').textContent = 'MIDI: подключено';
+    for (let input of midi.inputs.values()) {
+      input.onmidimessage = msg => {
+        const [cmd, note, vel] = msg.data;
+        if (cmd === 144 && vel > 0) noteOn(note, vel / 127);
+        else if (cmd === 128 || (cmd === 144 && vel === 0)) noteOff(note);
+      };
+    }
+  }).catch(() => {
+    document.getElementById('midi-status').textContent = 'MIDI: недоступен';
+  });
+}
+
+document.getElementById('bpm').onchange = e => state.bpm = Math.min(240, Math.max(40, +e.target.value));
+document.getElementById('time-sig').onchange = e => { state.beatsPerBar = +e.target.value; renderBeatDots(); };
+document.getElementById('btn-metro').onclick = e => {
+  state.metroOn = !state.metroOn;
+  e.target.classList.toggle('active', state.metroOn);
+};
+renderBeatDots();
+</script>
+</body>
+</html>
+
