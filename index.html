@@ -144,34 +144,32 @@ function scheduler() {
 }
 // === 2. WARM PAD SYNTHESIZER ===
 const activeVoices = new Map();
-let synthBus = null;
+let synthBus = null, padFilter = null;
+const padParams = { cutoff: 1200, attack: 0.15, release: 0.6 };
 
 function initSynthBus() {
   if (synthBus) return;
   synthBus = ctx.createGain();
-  synthBus.gain.value = 0.55;
+  synthBus.gain.value = 0.6;
 
-  const filter = ctx.createBiquadFilter();
-  filter.type = 'lowpass';
-  filter.frequency.value = 1100;
-  filter.Q.value = 1.2;
+  padFilter = ctx.createBiquadFilter();
+  padFilter.type = 'lowpass';
+  padFilter.frequency.value = padParams.cutoff;
+  padFilter.Q.value = 0.7;
 
   const delay = ctx.createDelay();
   delay.delayTime.value = 0.28;
   const fb = ctx.createGain();
-  fb.gain.value = 0.35;
-  delay.connect(fb);
-  fb.connect(delay);
+  fb.gain.value = 0.25;
+  delay.connect(fb); fb.connect(delay);
 
-  synthBus.connect(filter);
-  filter.connect(masterGain);
-  filter.connect(delay);
+  synthBus.connect(padFilter);
+  padFilter.connect(masterGain);
+  padFilter.connect(delay);
   delay.connect(masterGain);
 }
 
-function midiToFreq(note) {
-  return 440 * Math.pow(2, (note - 69) / 12);
-}
+function midiToFreq(note) { return 440 * Math.pow(2, (note - 69) / 12); }
 
 document.addEventListener('touchstart', () => initAudio(), { passive: true });
 async function noteOn(note, vel = 0.8) {
@@ -184,21 +182,23 @@ async function noteOn(note, vel = 0.8) {
   const freq = midiToFreq(note);
   const voiceGain = ctx.createGain();
   voiceGain.gain.setValueAtTime(0.001, now);
-  voiceGain.gain.exponentialRampToValueAtTime(0.22 * vel, now + 0.35);
+  voiceGain.gain.linearRampToValueAtTime(0.25 * vel, now + padParams.attack);
 
   const osc1 = ctx.createOscillator();
   const osc2 = ctx.createOscillator();
-  osc1.type = 'sawtooth';
-  osc2.type = 'triangle';
-  osc1.frequency.value = freq;
-  osc2.frequency.value = freq * 1.004; // лёгкий хорус-детюн
+  osc1.type = 'triangle';
+  osc2.type = 'sine';
+  osc1.frequency.setValueAtTime(freq, now);
+  osc2.frequency.setValueAtTime(freq * 2, now);
+
+  const subGain = ctx.createGain();
+  subGain.gain.value = 0.25;
 
   osc1.connect(voiceGain);
-  osc2.connect(voiceGain);
+  osc2.connect(subGain); subGain.connect(voiceGain);
   voiceGain.connect(synthBus);
 
-  osc1.start(now);
-  osc2.start(now);
+  osc1.start(now); osc2.start(now);
   activeVoices.set(note, { osc1, osc2, voiceGain });
   highlightKey(note, true);
 }
@@ -208,13 +208,14 @@ function noteOff(note) {
   if (!voice) return;
   const now = ctx.currentTime;
   voice.voiceGain.gain.cancelScheduledValues(now);
-  voice.voiceGain.gain.setValueAtTime(voice.voiceGain.gain.value, now);
-  voice.voiceGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
-  voice.osc1.stop(now + 0.7);
-  voice.osc2.stop(now + 0.7);
+  voice.voiceGain.gain.setValueAtTime(Math.max(0.001, voice.voiceGain.gain.value), now);
+  voice.voiceGain.gain.exponentialRampToValueAtTime(0.0001, now + padParams.release);
+  voice.osc1.stop(now + padParams.release + 0.05);
+  voice.osc2.stop(now + padParams.release + 0.05);
   activeVoices.delete(note);
   highlightKey(note, false);
 }
+
 // === 3. TOUCH KEYBOARD, MIDI & BASIC CONTROLS ===
 const notesList = [
   { n: 60, name: 'C4' }, { n: 62, name: 'D4' }, { n: 64, name: 'E4' },
