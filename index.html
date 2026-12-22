@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Pocket Studio DAW</title>
+<style>
+  :root {
+    --bg: #121216; --panel: #1c1c24; --border: #2e2e3a;
+    --accent: #4f8ef7; --rec: #ff4757; --green: #2ed573; --text: #f1f2f6;
+  }
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+  header { background: var(--panel); padding: 8px 12px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+  .group { display: flex; align-items: center; gap: 6px; }
+  button, select, input[type="number"] { background: #2a2a36; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  button:active { transform: scale(0.96); }
+  button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.rec-btn.active { background: var(--rec); border-color: var(--rec); animation: pulse 1s infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
+  .beat-dots { display: flex; gap: 5px; align-items: center; padding: 0 4px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #3a3a48; transition: 0.05s; }
+  .dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.accent.on { background: #ffa502; box-shadow: 0 0 10px #ffa502; transform: scale(1.2); }
+  #timeline-wrap { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  #synth-panel { background: var(--panel); border-top: 1px solid var(--border); padding: 8px; }
+  .keys { display: flex; height: 86px; gap: 3px; margin-top: 6px; }
+  .key { flex: 1; background: #e8e8ee; color: #111; border-radius: 0 0 6px 6px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 6px; font-size: 11px; font-weight: bold; }
+  .key.active { background: var(--accent); color: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <div class="group">
+    <button id="btn-play">▶</button>
+    <button id="btn-stop">⏹</button>
+    <button id="btn-rec" class="rec-btn">⏺ REC</button>
+  </div>
+  <div class="group">
+    <input type="number" id="bpm" value="110" min="40" max="240" style="width:62px">
+    <select id="time-sig">
+      <option value="4">4/4</option>
+      <option value="3">3/4</option>
+      <option value="6">6/8</option>
+    </select>
+    <button id="btn-metro" class="active">Метроном</button>
+    <div class="beat-dots" id="beat-dots"></div>
+  </div>
+  <div class="group">
+    <button id="btn-add-audio">+ Аудио</button>
+    <button id="btn-add-pad">+ Pad</button>
+    <button id="btn-export">WAV</button>
+  </div>
+</header>
+<div id="timeline-wrap"></div>
+<div id="synth-panel">
+  <div style="display:flex; justify-content:space-between; font-size:12px; color:#aaa;">
+    <span>🎹 Warm Pad Synth</span>
+    <span id="midi-status">MIDI: ожидание...</span>
+  </div>
+  <div class="keys" id="keyboard"></div>
+</div>
+<script>
+// === 1. AUDIO ENGINE & METRONOME ===
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+let ctx = null;
+let masterGain = null;
+
+function initAudio() {
+  if (!ctx) {
+    ctx = new AudioCtx();
+    masterGain = ctx.createGain();
+    masterGain.gain.value = 0.85;
+    masterGain.connect(ctx.destination);
+  }
+  if (ctx.state === 'suspended') ctx.resume();
+}
+
+const state = {
+  isPlaying: false,
+  isRecording: false,
+  metroOn: true,
+  bpm: 110,
+  beatsPerBar: 4,
+  currentBeat: 0,
+  nextNoteTime: 0,
+  timerID: null,
+  tracks: [],
+  selectedTrackId: null
+};
+
+function renderBeatDots() {
+  const wrap = document.getElementById('beat-dots');
+  wrap.innerHTML = '';
+  for (let i = 0; i < state.beatsPerBar; i++) {
+    const d = document.createElement('div');
+    d.className = 'dot' + (i === 0 ? ' accent' : '');
+    wrap.appendChild(d);
+  }
+}
+
+function playClick(time, isAccent) {
+  if (!state.metroOn) return;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(isAccent ? 1200 : 800, time);
+  gain.gain.setValueAtTime(isAccent ? 0.35 : 0.2, time);
+  gain.gain.exponentialRampToValueAtTime(0.001, time + 0.05);
+  osc.connect(gain);
+  gain.connect(masterGain);
+  osc.start(time);
+  osc.stop(time + 0.06);
+}
+
+function scheduler() {
+  while (state.nextNoteTime < ctx.currentTime + 0.1) {
+    const beat = state.currentBeat % state.beatsPerBar;
+    playClick(state.nextNoteTime, beat === 0);
+    const delay = Math.max(0, (state.nextNoteTime - ctx.currentTime) * 1000);
+    setTimeout(() => {
+      document.querySelectorAll('.dot').forEach((el, idx) => el.classList.toggle('on', idx === beat));
+    }, delay);
+    state.nextNoteTime += 60.0 / state.bpm;
+    state.currentBeat++;
+  }
+}
