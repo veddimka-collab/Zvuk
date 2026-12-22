@@ -245,7 +245,168 @@ document.getElementById('btn-metro').onclick = e => {
   e.target.classList.toggle('active', state.metroOn);
 };
 renderBeatDots();
+// === 4. MULTI-TRACK ENGINE ===
+let trackCounter = 1;
+const timelineWrap = document.getElementById('timeline-wrap');
+
+function addTrack(type) {
+  const track = {
+    id: Date.now() + Math.random(),
+    name: `${type === 'pad' ? '🎹 Pad' : '🎤 Audio'} ${trackCounter++}`,
+    type,
+    volume: 0.85,
+    muted: false,
+    solo: false,
+    clips: [] // { id, startSec, duration, buffer, offsetSec }
+  };
+  state.tracks.push(track);
+  state.selectedTrackId = track.id;
+  renderTracks();
+}
+
+function renderTracks() {
+  timelineWrap.innerHTML = '';
+  state.tracks.forEach(t => {
+    const row = document.createElement('div');
+    row.style.cssText = `background:#1c1c24; border:1px solid ${t.id === state.selectedTrackId ? '#4f8ef7' : '#2e2e3a'}; border-radius:8px; padding:8px; display:flex; flex-direction:column; gap:6px;`;
+    row.onclick = () => { state.selectedTrackId = t.id; renderTracks(); };
+
+    const top = document.createElement('div');
+    top.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:6px;';
+    top.innerHTML = `
+      <strong style="font-size:13px;">${t.name}</strong>
+      <div style="display:flex; gap:4px; align-items:center;">
+        <button class="m-btn ${t.muted ? 'active' : ''}" style="padding:3px 7px; font-size:12px;">M</button>
+        <button class="s-btn ${t.solo ? 'active' : ''}" style="padding:3px 7px; font-size:12px;">S</button>
+        <input type="range" min="0" max="1.2" step="0.05" value="${t.volume}" style="width:65px;">
+        <button class="del-btn" style="padding:3px 7px; font-size:12px; color:#ff4757;">✕</button>
+      </div>
+    `;
+    top.querySelector('.m-btn').onclick = e => { e.stopPropagation(); t.muted = !t.muted; renderTracks(); };
+    top.querySelector('.s-btn').onclick = e => { e.stopPropagation(); t.solo = !t.solo; renderTracks(); };
+    top.querySelector('input').oninput = e => { e.stopPropagation(); t.volume = +e.target.value; };
+    top.querySelector('.del-btn').onclick = e => {
+      e.stopPropagation();
+      state.tracks = state.tracks.filter(x => x.id !== t.id);
+      renderTracks();
+    };
+
+    const lane = document.createElement('div');
+    lane.className = 'track-lane';
+    lane.dataset.trackId = t.id;
+    lane.style.cssText = 'position:relative; height:42px; background:#121216; border-radius:6px; overflow-x:auto;';
+    row.append(top, lane);
+    timelineWrap.appendChild(row);
+  });
+  if (typeof renderClips === 'function') renderClips();
+}
+
+document.getElementById('btn-add-audio').onclick = () => addTrack('audio');
+document.getElementById('btn-add-pad').onclick = () => addTrack('pad');
+addTrack('pad');
+addTrack('audio');
+// === 5. TRANSPORT, COUNT-IN & PCM RECORDER ===
+let playStartTime = 0, playOffset = 0, activeSources = [], micStream = null, recNode = null, recChunks = [];
+let synthRecDest = null; // перехват звука Pad при записи
+
+function stopAllPlayback() {
+  activeSources.forEach(s => { try { s.stop(); } catch (e) {} });
+  activeSources = [];
+  clearInterval(state.timerID);
+  state.isPlaying = false;
+  document.getElementById('btn-play').classList.remove('active');
+}
+
+function startPlayback(fromSec = 0) {
+  initAudio();
+  stopAllPlayback();
+  state.isPlaying = true;
+  playOffset = fromSec;
+  playStartTime = ctx.currentTime + 0.05;
+  state.currentBeat = 0;
+  state.nextNoteTime = playStartTime;
+  document.getElementById('btn-play').classList.add('active');
+
+  const anySolo = state.tracks.some(t => t.solo);
+  state.tracks.forEach(t => {
+    if (t.muted || (anySolo && !t.solo)) return;
+    t.clips.forEach(c => {
+      if (c.startSec + c.duration <= fromSec) return;
+      const src = ctx.createBufferSource();
+      src.buffer = c.buffer;
+      const g = ctx.createGain();
+      g.gain.value = t.volume;
+      src.connect(g);
+      g.connect(masterGain);
+      const when = playStartTime + Math.max(0, c.startSec - fromSec);
+      const offset = c.offsetSec + Math.max(0, fromSec - c.startSec);
+      const dur = c.duration - Math.max(0, fromSec - c.startSec);
+      if (dur > 0) { src.start(when, offset, dur); activeSources.push(src); }
+    });
+  });
+  state.timerID = setInterval(scheduler, 25);
+}
+
+async function toggleRecord() {
+  initAudio();
+  const btnRec = document.getElementById('btn-rec');
+  if (state.isRecording) {
+    state.isRecording = false;
+    btnRec.classList.remove('active');
+    if (recNode) { recNode.disconnect(); recNode = null; }
+    if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+    stopAllPlayback();
+    if (recChunks.length > 0) {
+      const len = recChunks.reduce((a, b) => a + b.length, 0);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      let pos = 0;
+      recChunks.forEach(chunk => { ch.set(chunk, pos); pos += chunk.length; });
+      const track = state.tracks.find(t => t.id === state.selectedTrackId) || state.tracks[0];
+      if (track) track.clips.push({ id: Date.now(), startSec: 0, offsetSec: 0, duration: buf.duration, buffer: buf });
+      renderTracks();
+    }
+    return;
+  }
+
+  const track = state.tracks.find(t => t.id === state.selectedTrackId) || state.tracks[0];
+  if (!track) return alert('Сначала создайте дорожку');
+  recChunks = [];
+
+  let sourceNode;
+  if (track.type === 'audio') {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    sourceNode = ctx.createMediaStreamSource(micStream);
+  } else {
+    initSynthBus();
+    sourceNode = synthBus;
+  }
+
+  // Отсчёт 1 такта перед стартом записи
+  const barSec = (60 / state.bpm) * state.beatsPerBar;
+  state.currentBeat = 0;
+  state.nextNoteTime = ctx.currentTime + 0.05;
+  state.timerID = setInterval(scheduler, 25);
+  btnRec.classList.add('active');
+
+  setTimeout(() => {
+    clearInterval(state.timerID);
+    state.isRecording = true;
+    recNode = ctx.createScriptProcessor(4096, 1, 1);
+    recNode.onaudioprocess = e => {
+      if (state.isRecording) recChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    };
+    sourceNode.connect(recNode);
+    recNode.connect(ctx.destination);
+    startPlayback(0);
+  }, barSec * 1000);
+}
+
+document.getElementById('btn-play').onclick = () => state.isPlaying ? stopAllPlayback() : startPlayback(0);
+document.getElementById('btn-stop').onclick = () => { if (state.isRecording) toggleRecord(); else stopAllPlayback(); };
+document.getElementById('btn-rec').onclick = toggleRecord;
 </script>
 </body>
 </html>
+
 
